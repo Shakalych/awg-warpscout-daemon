@@ -114,3 +114,10 @@ wget -qO- https://raw.githubusercontent.com/Shakalych/awg-warpscout-daemon/main/
 | `speedtest_url` | `https://speed.cloudflare.com/__down?bytes=2000000` | URL для замера скорости загрузки |
 | `exclude_colos` | `DME SVO VKO MOW RU MOSCOW` | Исключаемые локации (фильтр в `awk`) |
 | `warpscout_args` | `-P -plain -a /root/warpscout-account.json -exclude-node DME,SVO,VKO -exclude-country RU` | Аргументы `warpscout scan` |
+
+---
+
+## Благодарности
+
+- **[vernette](https://github.com/vernette)** — автор [`vernette/warpscout`](https://github.com/vernette/warpscout), на базе которого работает сканирование и подбор эндпоинтов Cloudflare WARP.
+- Дисклеймер: проект представляет собой **жуткое вайбхрючево** 😄 — написан и отлажен в паре с ИИ, зато проверен в бою на реальном роутере с OpenWrt 25.12.6.

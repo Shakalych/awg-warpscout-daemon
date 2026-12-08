@@ -137,7 +137,8 @@ fi
 
 # 6. Enable and start service
 /etc/init.d/awg-warpscout enable
-/etc/init.d/awg-warpscout restart
+/etc/init.d/awg-warpscout stop >/dev/null 2>&1 || true
+/etc/init.d/awg-warpscout start
 
 printf '\nInstallation complete!\n'
 printf '  CLI status: awg-warpscout-daemon status\n'
