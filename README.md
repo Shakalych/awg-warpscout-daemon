@@ -64,6 +64,7 @@ awg-warpscout-daemon/
 │       ├── luci/menu.d/luci-app-awg-warpscout.json
 │       └── rpcd/acl.d/luci-app-awg-warpscout.json
 ├── install.sh                        # Установщик (включая автоустановку warpscout)
+├── uninstall.sh                      # Скрипт полного удаления с роутера
 ├── LICENSE
 └── README.md
 ```
@@ -77,6 +78,19 @@ awg-warpscout-daemon status        # Текущий статус туннеля,
 awg-warpscout-daemon check         # Ручной прогон одного цикла проверки
 awg-warpscout-daemon force-switch  # Принудительный скан warpscout и переключение эндпоинта
 awg-warpscout-daemon speedtest     # Проверка YouTube и замер скорости загрузки (Mbps)
+```
+
+---
+
+## Удаление (Uninstall)
+
+Удалить демон, `init.d`-сервис и файлы LuCI с сохранением `/etc/config/awg-warpscout`:
+```sh
+wget -qO- https://raw.githubusercontent.com/Shakalych/awg-warpscout-daemon/main/uninstall.sh | sh
+```
+Или локально (с флагом `--purge` удалит и конфиг `/etc/config/awg-warpscout`):
+```sh
+chmod +x uninstall.sh && ./uninstall.sh --purge
 ```
 
 ---
