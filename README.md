@@ -84,13 +84,13 @@ awg-warpscout-daemon speedtest     # Проверка YouTube и замер ск
 
 ## Удаление (Uninstall)
 
-Удалить демон, `init.d`-сервис и файлы LuCI с сохранением `/etc/config/awg-warpscout`:
+Удалить демон, `init.d`-сервис и файлы LuCI с сохранением `/etc/config/awg-warpscout` и `warpscout`:
 ```sh
 wget -qO- https://raw.githubusercontent.com/Shakalych/awg-warpscout-daemon/main/uninstall.sh | sh
 ```
-Или локально (с флагом `--purge` удалит и конфиг `/etc/config/awg-warpscout`):
+Полное удаление (вместе с конфигом `/etc/config/awg-warpscout`, бинарником `warpscout` и `/root/warpscout-account.json`):
 ```sh
-chmod +x uninstall.sh && ./uninstall.sh --purge
+wget -qO- https://raw.githubusercontent.com/Shakalych/awg-warpscout-daemon/main/uninstall.sh | sh -s -- --purge
 ```
 
 ---

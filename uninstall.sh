@@ -8,9 +8,19 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 PURGE_CONFIG=0
-if [ "${1:-}" = "--purge" ]; then
-	PURGE_CONFIG=1
-fi
+REMOVE_WARPSCOUT=0
+
+for arg in "$@"; do
+	case "$arg" in
+		--purge)
+			PURGE_CONFIG=1
+			REMOVE_WARPSCOUT=1
+			;;
+		--with-warpscout)
+			REMOVE_WARPSCOUT=1
+			;;
+	esac
+done
 
 printf 'Uninstalling awg-warpscout-daemon and luci-app-awg-warpscout...\n'
 
@@ -36,8 +46,17 @@ if [ "$PURGE_CONFIG" -eq 1 ]; then
 	printf 'Removed /etc/config/awg-warpscout (--purge).\n'
 else
 	if [ -f /etc/config/awg-warpscout ]; then
-		printf 'Preserved /etc/config/awg-warpscout (pass --purge to remove it too).\n'
+		printf 'Preserved /etc/config/awg-warpscout (pass --purge to remove config and warpscout).\n'
 	fi
+fi
+
+if [ "$REMOVE_WARPSCOUT" -eq 1 ]; then
+	ws_bin=$(command -v warpscout 2>/dev/null || true)
+	[ -n "$ws_bin" ] && rm -f "$ws_bin"
+	rm -f /usr/bin/warpscout /root/warpscout-account.json
+	printf 'Removed warpscout binary and /root/warpscout-account.json.\n'
+else
+	printf 'Note: warpscout, amneziawg-tools, and curl were left installed (pass --purge or --with-warpscout to remove warpscout).\n'
 fi
 
 # Refresh LuCI and rpcd
@@ -47,4 +66,3 @@ if [ -x /etc/init.d/rpcd ]; then
 fi
 
 printf 'Uninstallation complete.\n'
-printf 'Note: warpscout, amneziawg-tools, and curl were left installed.\n'
