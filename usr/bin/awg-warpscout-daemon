@@ -3,6 +3,7 @@
 # awg-warpscout-daemon - Autonomous AmneziaWG endpoint optimizer using warpscout
 # Compatible with OpenWrt BusyBox ash (/bin/sh)
 
+APP_VERSION="1.0.0"
 LOG_FILE="/tmp/awg-warpscout.log"
 LOG_MAX_LINES=200
 LOCK_DIR="/tmp/awg-warpscout.lock"
@@ -630,8 +631,19 @@ run_check_cycle() {
 	return 0
 }
 
+get_warpscout_version() {
+	local ver=""
+	if command -v warpscout >/dev/null 2>&1; then
+		ver=$(warpscout version 2>/dev/null | head -n 1)
+		[ -z "$ver" ] && ver=$(warpscout --version 2>/dev/null | head -n 1)
+		[ -z "$ver" ] && ver=$(warpscout -v 2>/dev/null | head -n 1)
+	fi
+	printf '%s\n' "${ver:-unknown}"
+}
+
 cmd_status() {
-	local pubkey current_ep hs_age http_status="FAIL" current_ping peer_sec wan_dev
+	local pubkey current_ep hs_age http_status="FAIL" current_ping peer_sec wan_dev ws_ver
+	ws_ver=$(get_warpscout_version)
 
 	pubkey=$(get_peer_pubkey)
 	if [ -z "$pubkey" ]; then
@@ -664,6 +676,8 @@ cmd_status() {
 		[ -z "$wan_dev" ] && wan_dev="auto-detect failed"
 	fi
 
+	printf 'Daemon Version:  %s\n' "$APP_VERSION"
+	printf 'warpscout Ver:   %s\n' "$ws_ver"
 	printf 'Interface:       %s\n' "$IFACE"
 	printf 'Peer PublicKey:  %s\n' "$pubkey"
 	printf 'UCI Peer Sec:    %s\n' "${peer_sec:-not found}"
@@ -724,7 +738,7 @@ run_speedtest() {
 }
 
 usage() {
-	printf 'Usage: %s {status|check|check-bg|force-switch|force-switch-bg|speedtest|speedtest-bg|is-busy|daemon}\n' "$0"
+	printf 'Usage: %s {status|check|check-bg|force-switch|force-switch-bg|speedtest|speedtest-bg|is-busy|version|daemon}\n' "$0"
 }
 
 is_lock_active() {
@@ -812,6 +826,9 @@ case "${1:-daemon}" in
 			exit 0
 		fi
 		exit 1
+		;;
+	version|--version|-v)
+		printf 'awg-warpscout-daemon %s (warpscout: %s)\n' "$APP_VERSION" "$(get_warpscout_version)"
 		;;
 	daemon)
 		cmd_daemon

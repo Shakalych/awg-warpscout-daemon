@@ -74,6 +74,8 @@ return view.extend({
 		}
 
 		var map = {
+			'awg-daemon-ver': info['Daemon Version'] || '-',
+			'awg-ws-ver': info['warpscout Ver'] || '-',
 			'awg-iface': info['Interface'] || '-',
 			'awg-endpoint': info['Endpoint'] || '-',
 			'awg-handshake': info['Handshake Age'] || '-',
@@ -206,6 +208,8 @@ return view.extend({
 
 		var rows = [
 			[_('Daemon Status'), E('span', { 'id': 'awg-svc-state' })],
+			[_('Daemon Version'), E('span', { 'id': 'awg-daemon-ver', 'style': 'font-family:monospace' })],
+			[_('warpscout Version'), E('span', { 'id': 'awg-ws-ver', 'style': 'font-family:monospace' })],
 			[_('AWG Interface'), E('span', { 'id': 'awg-iface', 'style': 'font-family:monospace' })],
 			[_('Current Endpoint'), E('span', { 'id': 'awg-endpoint', 'style': 'font-family:monospace;font-weight:bold' })],
 			[_('Handshake Age'), E('span', { 'id': 'awg-handshake' })],
