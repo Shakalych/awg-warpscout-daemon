@@ -1,0 +1,823 @@
+#!/bin/sh
+
+# awg-warpscout-daemon - Autonomous AmneziaWG endpoint optimizer using warpscout
+# Compatible with OpenWrt BusyBox ash (/bin/sh)
+
+LOG_FILE="/tmp/awg-warpscout.log"
+LOG_MAX_LINES=200
+LOCK_DIR="/tmp/awg-warpscout.lock"
+SPEED_CACHE_FILE="/tmp/awg-warpscout.speed"
+HEALTH_URL="http://1.1.1.1"
+PING_TARGET="1.1.1.1"
+YOUTUBE_HEALTH_CHECK=1
+YOUTUBE_URL="https://www.youtube.com/generate_204"
+MIN_SPEED_MBPS=10
+SPEEDTEST_URL="https://speed.cloudflare.com/__down?bytes=2000000"
+
+# Default configuration (overridden by UCI /etc/config/awg-warpscout)
+ENABLED=1
+IFACE="awg0"
+PEER_SECTION=""
+WAN_INTERFACE="none"
+CHECK_INTERVAL=300
+PING_THRESHOLD_MS=25
+HANDSHAKE_TIMEOUT=150
+EXCLUDE_COLOS="DME SVO VKO MOW RU MOSCOW"
+WARPSCOUT_ARGS="-P -plain -a /root/warpscout-account.json -exclude-node DME,SVO,VKO -exclude-country RU"
+
+log_msg() {
+	local level="$1"
+	shift
+	local ts
+	ts=$(date "+%Y-%m-%d %H:%M:%S")
+	printf '%s [%s] %s\n' "$ts" "$level" "$*" >> "$LOG_FILE"
+
+	if [ -f "$LOG_FILE" ]; then
+		local lines
+		lines=$(wc -l < "$LOG_FILE" 2>/dev/null)
+		if [ -n "$lines" ] && [ "$lines" -gt "$LOG_MAX_LINES" ] 2>/dev/null; then
+			tail -n "$LOG_MAX_LINES" "$LOG_FILE" > "${LOG_FILE}.tmp" 2>/dev/null && \
+				mv "${LOG_FILE}.tmp" "$LOG_FILE"
+		fi
+	fi
+}
+
+log_info() {
+	log_msg "INFO" "$@"
+}
+
+log_warn() {
+	log_msg "WARN" "$@"
+}
+
+log_err() {
+	log_msg "ERROR" "$@"
+}
+
+acquire_lock() {
+	if mkdir "$LOCK_DIR" 2>/dev/null; then
+		echo "$$" > "${LOCK_DIR}/pid"
+		return 0
+	fi
+
+	# Check for stale lock
+	if [ -f "${LOCK_DIR}/pid" ]; then
+		local old_pid
+		old_pid=$(cat "${LOCK_DIR}/pid" 2>/dev/null)
+		if [ -z "$old_pid" ] || ! kill -0 "$old_pid" 2>/dev/null; then
+			log_warn "Removing stale lock (dead PID: ${old_pid:-empty})"
+			rm -rf "$LOCK_DIR"
+			if mkdir "$LOCK_DIR" 2>/dev/null; then
+				echo "$$" > "${LOCK_DIR}/pid"
+				return 0
+			fi
+		fi
+	fi
+	return 1
+}
+
+release_lock() {
+	rm -rf "$LOCK_DIR"
+}
+
+load_config() {
+	local val
+
+	if [ -f /lib/functions.sh ]; then
+		. /lib/functions.sh
+		config_load 'awg-warpscout'
+		config_get_bool ENABLED 'main' 'enabled' 1
+		config_get IFACE 'main' 'interface' 'awg0'
+		config_get PEER_SECTION 'main' 'peer_section' ''
+		config_get WAN_INTERFACE 'main' 'wan_interface' 'none'
+		config_get CHECK_INTERVAL 'main' 'check_interval' '300'
+		config_get PING_THRESHOLD_MS 'main' 'ping_threshold_ms' '25'
+		config_get HANDSHAKE_TIMEOUT 'main' 'handshake_timeout' '150'
+		config_get HEALTH_URL 'main' 'health_url' 'http://1.1.1.1'
+		config_get PING_TARGET 'main' 'ping_target' '1.1.1.1'
+		config_get_bool YOUTUBE_HEALTH_CHECK 'main' 'youtube_health_check' 1
+		config_get YOUTUBE_URL 'main' 'youtube_url' 'https://www.youtube.com/generate_204'
+		config_get MIN_SPEED_MBPS 'main' 'min_speed_mbps' '10'
+		config_get SPEEDTEST_URL 'main' 'speedtest_url' 'https://speed.cloudflare.com/__down?bytes=2000000'
+		config_get EXCLUDE_COLOS 'main' 'exclude_colos' 'DME SVO VKO MOW RU MOSCOW'
+		config_get WARPSCOUT_ARGS 'main' 'warpscout_args' '-P -plain -a /root/warpscout-account.json -exclude-node DME,SVO,VKO -exclude-country RU'
+	else
+		val=$(uci -q get awg-warpscout.main.enabled); [ -n "$val" ] && ENABLED="$val"
+		val=$(uci -q get awg-warpscout.main.interface); [ -n "$val" ] && IFACE="$val"
+		val=$(uci -q get awg-warpscout.main.peer_section); [ -n "$val" ] && PEER_SECTION="$val"
+		val=$(uci -q get awg-warpscout.main.wan_interface); [ -n "$val" ] && WAN_INTERFACE="$val"
+		val=$(uci -q get awg-warpscout.main.check_interval); [ -n "$val" ] && CHECK_INTERVAL="$val"
+		val=$(uci -q get awg-warpscout.main.ping_threshold_ms); [ -n "$val" ] && PING_THRESHOLD_MS="$val"
+		val=$(uci -q get awg-warpscout.main.handshake_timeout); [ -n "$val" ] && HANDSHAKE_TIMEOUT="$val"
+		val=$(uci -q get awg-warpscout.main.health_url); [ -n "$val" ] && HEALTH_URL="$val"
+		val=$(uci -q get awg-warpscout.main.ping_target); [ -n "$val" ] && PING_TARGET="$val"
+		val=$(uci -q get awg-warpscout.main.youtube_health_check); [ -n "$val" ] && YOUTUBE_HEALTH_CHECK="$val"
+		val=$(uci -q get awg-warpscout.main.youtube_url); [ -n "$val" ] && YOUTUBE_URL="$val"
+		val=$(uci -q get awg-warpscout.main.min_speed_mbps); [ -n "$val" ] && MIN_SPEED_MBPS="$val"
+		val=$(uci -q get awg-warpscout.main.speedtest_url); [ -n "$val" ] && SPEEDTEST_URL="$val"
+		val=$(uci -q get awg-warpscout.main.exclude_colos); [ -n "$val" ] && EXCLUDE_COLOS="$val"
+		val=$(uci -q get awg-warpscout.main.warpscout_args); [ -n "$val" ] && WARPSCOUT_ARGS="$val"
+	fi
+
+	[ -z "$WAN_INTERFACE" ] && WAN_INTERFACE="none"
+
+	# Support legacy minute values (2, 5, 10) as well as seconds (e.g. 60, 180, 300, 600)
+	case "$CHECK_INTERVAL" in
+		''|*[!0-9]*)
+			log_warn "Invalid check_interval '$CHECK_INTERVAL', falling back to 300s"
+			CHECK_INTERVAL=300
+			;;
+		2|5|10)
+			CHECK_INTERVAL=$((CHECK_INTERVAL * 60))
+			;;
+		*)
+			if [ "$CHECK_INTERVAL" -lt 30 ]; then
+				log_warn "check_interval '${CHECK_INTERVAL}s' too small, clamping to 30s"
+				CHECK_INTERVAL=30
+			fi
+			;;
+	esac
+}
+
+get_peer_pubkey() {
+	awg show "$IFACE" peers 2>/dev/null | head -n 1
+}
+
+get_current_endpoint() {
+	local pubkey="$1"
+	awg show "$IFACE" endpoints 2>/dev/null | awk -v pk="$pubkey" '$1 == pk {print $2; exit}'
+}
+
+get_handshake_age() {
+	local pubkey="$1"
+	local now hs_ts
+	now=$(date +%s)
+	hs_ts=$(awg show "$IFACE" latest-handshakes 2>/dev/null | awk -v pk="$pubkey" '$1 == pk {print $2; exit}')
+
+	if [ -z "$hs_ts" ] || [ "$hs_ts" -eq 0 ] 2>/dev/null; then
+		echo "-1"
+		return 0
+	fi
+
+	echo $((now - hs_ts))
+}
+
+# Resolve UCI network peer section (supports named and anonymous @amneziawg_<iface>[N] sections)
+resolve_peer_section() {
+	local pubkey="$1"
+	local sec sec_pk first_sec=""
+
+	if [ -n "$PEER_SECTION" ]; then
+		echo "$PEER_SECTION"
+		return 0
+	fi
+
+	for sec in $(uci show network 2>/dev/null | awk -F'[.=]' -v iface="$IFACE" '
+		$1 == "network" && ($3 == "amneziawg_" iface || $3 == "wireguard_" iface) {
+			print $2
+		}
+	'); do
+		[ -z "$first_sec" ] && first_sec="$sec"
+		sec_pk=$(uci -q get "network.${sec}.public_key")
+		if [ -n "$pubkey" ] && [ "$sec_pk" = "$pubkey" ]; then
+			echo "$sec"
+			return 0
+		fi
+	done
+
+	if [ -n "$first_sec" ]; then
+		echo "$first_sec"
+		return 0
+	fi
+
+	return 1
+}
+
+check_http_health() {
+	local code
+	code=$(curl -sI -o /dev/null -w '%{http_code}' --interface "$IFACE" --connect-timeout 4 --max-time 6 "$HEALTH_URL" 2>/dev/null)
+	case "$code" in
+		204|200|301) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+extract_url_host() {
+	local url="$1"
+	local host="${url#*://}"
+	host="${host%%/*}"
+	host="${host%%:*}"
+	printf '%s\n' "$host"
+}
+
+extract_url_port() {
+	local url="$1"
+	local hostport="${url#*://}"
+	hostport="${hostport%%/*}"
+	case "$hostport" in
+		*:*)
+			printf '%s\n' "${hostport##*:}"
+			;;
+		*)
+			case "$url" in
+				https://*) printf '443\n' ;;
+				*) printf '80\n' ;;
+			esac
+			;;
+	esac
+}
+
+resolve_ipv4_host() {
+	local url="$1"
+	local host
+	host=$(extract_url_host "$url")
+	[ -z "$host" ] && return 1
+
+	case "$host" in
+		[0-9]*.[0-9]*.[0-9]*.[0-9])
+			printf '%s\n' "$host"
+			return 0
+			;;
+	esac
+
+	nslookup "$host" 1.1.1.1 2>/dev/null | awk '/^Address/ && !/1\.1\.1\.1/ && $2 !~ /:/ {print $2; exit}'
+}
+
+check_youtube_health() {
+	local timeout="${1:-4}"
+	local host port resolved_ip code
+	host=$(extract_url_host "$YOUTUBE_URL")
+	port=$(extract_url_port "$YOUTUBE_URL")
+	resolved_ip=$(resolve_ipv4_host "$YOUTUBE_URL")
+
+	if [ -z "$resolved_ip" ]; then
+		printf '000\n'
+		return 1
+	fi
+
+	code=$(curl -4 -s -o /dev/null -w '%{http_code}' --interface "$IFACE" --resolve "${host}:${port}:${resolved_ip}" --connect-timeout "$timeout" --max-time 8 "$YOUTUBE_URL" 2>/dev/null)
+	case "$code" in
+		204|200|301|302)
+			printf '%s\n' "$code"
+			return 0
+			;;
+		*)
+			printf '%s\n' "${code:-000}"
+			return 1
+			;;
+	esac
+}
+
+measure_download_mbps() {
+	local host port resolved_ip bps mbps ts
+	host=$(extract_url_host "$SPEEDTEST_URL")
+	port=$(extract_url_port "$SPEEDTEST_URL")
+	resolved_ip=$(resolve_ipv4_host "$SPEEDTEST_URL")
+
+	[ -z "$resolved_ip" ] && return 1
+
+	bps=$(curl -4 -s -o /dev/null -w '%{speed_download}' --interface "$IFACE" --resolve "${host}:${port}:${resolved_ip}" --connect-timeout 4 --max-time 8 "$SPEEDTEST_URL" 2>/dev/null)
+	mbps=$(printf '%s\n' "$bps" | awk '
+		$1 ~ /^[0-9]+(\.[0-9]+)?$/ && $1 > 0 {
+			printf "%.1f", ($1 * 8) / 1000000
+		}
+	')
+
+	if [ -n "$mbps" ]; then
+		ts=$(date "+%H:%M:%S")
+		printf '%s Mbps (%s)\n' "$mbps" "$ts" > "$SPEED_CACHE_FILE"
+		printf '%s Mbps\n' "$mbps"
+		return 0
+	fi
+
+	return 1
+}
+
+get_tunnel_ipv4() {
+	ip -4 addr show dev "$IFACE" 2>/dev/null | awk '/inet / {sub(/\/.*/, "", $2); print $2; exit}'
+}
+
+measure_tunnel_ping_ms() {
+	local count="${1:-3}"
+	local ping_src ping_out rtt_ms
+
+	ping_src=$(get_tunnel_ipv4)
+	[ -z "$ping_src" ] && ping_src="$IFACE"
+
+	ping_out=$(ping -I "$ping_src" -c "$count" -W 2 -q "$PING_TARGET" 2>/dev/null)
+	rtt_ms=$(printf '%s\n' "$ping_out" | awk '
+		/min\/avg\/max/ {
+			sub(/^.*=[ \t]*/, "")
+			split($0, a, "/")
+			if (a[2] ~ /^[0-9]+(\.[0-9]+)?$/) {
+				print int(a[2] + 0.5)
+				exit
+			}
+		}
+	')
+
+	if [ -n "$rtt_ms" ]; then
+		echo "$rtt_ms"
+		return 0
+	fi
+
+	# Fallback to curl TTFB if ICMP is blocked
+	rtt_ms=$(curl -s -o /dev/null -w '%{time_starttransfer}' --interface "$IFACE" --connect-timeout 4 --max-time 6 "$HEALTH_URL" 2>/dev/null | awk '
+		$1 ~ /^[0-9]+(\.[0-9]+)?$/ && $1 > 0 {
+			print int($1 * 1000 + 0.5)
+		}
+	')
+
+	if [ -n "$rtt_ms" ]; then
+		echo "$rtt_ms"
+		return 0
+	fi
+
+	echo "-1"
+	return 1
+}
+
+resolve_wan_device() {
+	local dev=""
+
+	if [ -n "$WAN_INTERFACE" ]; then
+		if [ -d "/sys/class/net/${WAN_INTERFACE}" ]; then
+			echo "$WAN_INTERFACE"
+			return 0
+		fi
+		# Try resolving UCI logical interface (e.g. "wan") to Linux netdev
+		if command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
+			dev=$(ubus call "network.interface.${WAN_INTERFACE}" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
+			[ -z "$dev" ] && dev=$(ubus call "network.interface.${WAN_INTERFACE}" status 2>/dev/null | jsonfilter -e '@.device' 2>/dev/null)
+		fi
+		if [ -z "$dev" ]; then
+			dev=$(uci -q get "network.${WAN_INTERFACE}.device")
+		fi
+		if [ -z "$dev" ]; then
+			dev=$(uci -q get "network.${WAN_INTERFACE}.ifname")
+		fi
+		if [ -n "$dev" ] && [ -d "/sys/class/net/${dev}" ]; then
+			echo "$dev"
+			return 0
+		fi
+	fi
+
+	# Auto-detect default IPv4 route device excluding our AWG interface
+	dev=$(ip route show default 2>/dev/null | awk -v awg="$IFACE" '
+		{
+			for (i = 1; i <= NF; i++) {
+				if ($i == "dev" && $(i + 1) != "" && $(i + 1) != awg) {
+					print $(i + 1)
+					exit
+				}
+			}
+		}
+	')
+
+	[ -n "$dev" ] && echo "$dev"
+}
+
+detect_warpscout_iface_flag() {
+	local help_out
+	help_out=$(warpscout scan --help 2>&1)
+	if printf '%s\n' "$help_out" | grep -qE '(^|[[:space:]])-interface([[:space:],=]|$)'; then
+		echo "-interface"
+		return 0
+	fi
+	if printf '%s\n' "$help_out" | grep -qE '(^|[[:space:]])-I([[:space:],=]|$)'; then
+		echo "-I"
+		return 0
+	fi
+	return 1
+}
+
+# Run warpscout and parse best IPv4 IP:PORT + ping_ms, excluding Moscow/RU colos and optional broken endpoint
+find_best_endpoint() {
+	local exclude_ep="$1"
+	local tmp_out="/tmp/warpscout-scan.$$.out"
+	local wan_dev="" iface_flag="" extra_iface_args=""
+	local esc result
+
+	if ! command -v warpscout >/dev/null 2>&1; then
+		log_err "warpscout binary not found in PATH"
+		return 1
+	fi
+
+	if [ "$WAN_INTERFACE" != "none" ]; then
+		wan_dev=$(resolve_wan_device)
+	fi
+	if [ -n "$wan_dev" ] && [ "$wan_dev" != "none" ]; then
+		iface_flag=$(detect_warpscout_iface_flag)
+		if [ -n "$iface_flag" ]; then
+			extra_iface_args="$iface_flag $wan_dev"
+			log_info "Running warpscout bound to WAN device '$wan_dev' ($iface_flag)"
+		else
+			log_warn "warpscout does not expose -interface/-I flag; running without interface binding"
+		fi
+	fi
+
+	# shellcheck disable=SC2086
+	warpscout scan -p awg -no-report $extra_iface_args $WARPSCOUT_ARGS > "$tmp_out" 2>&1
+
+	esc=$(printf '\033')
+	result=$(sed "s/${esc}\[[0-9;]*[a-zA-Z]//g" "$tmp_out" | awk -v exclude_ep="$exclude_ep" -v exclude_colos="$EXCLUDE_COLOS" '
+		BEGIN {
+			n_excl = split(tolower(exclude_colos), raw_excl, /[ ,]+/)
+			best_ep = ""
+			best_ping = 999999
+		}
+		{
+			line = $0
+			# Skip lines with 100% packet loss
+			if (line ~ /100(\.0+)?%/) next
+
+			# Match IPv4 IP:PORT only (BusyBox awk compatible, no {1,3})
+			if (!match(line, /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+/)) next
+			ep = substr(line, RSTART, RLENGTH)
+
+			# Validate IPv4 octets and port
+			split(ep, ep_parts, ":")
+			port = ep_parts[2] + 0
+			if (port < 1 || port > 65535) next
+			split(ep_parts[1], oct, ".")
+			if (oct[1]+0 > 255 || oct[2]+0 > 255 || oct[3]+0 > 255 || oct[4]+0 > 255) next
+
+			if (exclude_ep != "" && ep == exclude_ep) next
+
+			# Hard filter for excluded colos/locations (case-insensitive whole-token match)
+			line_lc = tolower(line)
+			gsub(/[^a-z0-9]+/, " ", line_lc)
+			line_padded = " " line_lc " "
+			blocked = 0
+			for (i = 1; i <= n_excl; i++) {
+				tok = raw_excl[i]
+				if (tok != "" && index(line_padded, " " tok " ") > 0) {
+					blocked = 1
+					break
+				}
+			}
+			if (blocked) next
+
+			# Extract last valid latency in ms (prefers Tun Ping when -P is enabled)
+			ping_ms = -1
+			for (i = 1; i <= NF; i++) {
+				f = $i
+				if (f ~ /^[0-9]+(\.[0-9]+)?ms$/) {
+					sub(/ms$/, "", f)
+					ping_ms = int(f + 0.5)
+				} else if (f ~ /^[0-9]+(\.[0-9]+)?$/ && i < NF && $(i + 1) == "ms") {
+					ping_ms = int(f + 0.5)
+				}
+			}
+
+			if (ping_ms > 0 && ping_ms < best_ping) {
+				best_ping = ping_ms
+				best_ep = ep
+			}
+		}
+		END {
+			if (best_ep != "") {
+				printf "%s %d\n", best_ep, best_ping
+			}
+		}
+	')
+
+	rm -f "$tmp_out"
+
+	if [ -z "$result" ]; then
+		return 1
+	fi
+
+	echo "$result"
+	return 0
+}
+
+apply_endpoint() {
+	local pubkey="$1"
+	local new_ep="$2"
+	local new_host="${new_ep%:*}"
+	local new_port="${new_ep##*:}"
+	local peer_sec
+
+	if ! awg set "$IFACE" peer "$pubkey" endpoint "$new_ep" 2>/dev/null; then
+		log_err "Failed to apply endpoint '$new_ep' via awg set on '$IFACE'"
+		return 1
+	fi
+
+	peer_sec=$(resolve_peer_section "$pubkey")
+	if [ -n "$peer_sec" ]; then
+		uci set "network.${peer_sec}.endpoint_host=${new_host}"
+		uci set "network.${peer_sec}.endpoint_port=${new_port}"
+		uci commit network
+		ifup "$IFACE" >/dev/null 2>&1
+		log_info "Switched endpoint to $new_ep (updated UCI network.${peer_sec}, interface $IFACE restarted)"
+	else
+		log_warn "Switched endpoint to $new_ep via awg set, but UCI peer section for '$IFACE' not found"
+	fi
+
+	return 0
+}
+
+run_check_cycle() {
+	local force_mode="${1:-0}"
+	local pubkey current_ep hs_age is_dead=0 current_ping=-1
+	local best_res best_ep best_ping diff exclude_ep=""
+
+	pubkey=$(get_peer_pubkey)
+	if [ -z "$pubkey" ]; then
+		log_err "No active peer found on interface '$IFACE'"
+		return 1
+	fi
+
+	current_ep=$(get_current_endpoint "$pubkey")
+
+	if [ "$force_mode" -eq 1 ]; then
+		log_info "Force-switch requested for $IFACE (current endpoint: ${current_ep:-none})"
+		best_res=$(find_best_endpoint "")
+		if [ -z "$best_res" ]; then
+			log_err "warpscout found no suitable IPv4 endpoint"
+			return 1
+		fi
+		best_ep="${best_res%% *}"
+		best_ping="${best_res##* }"
+		log_info "Best candidate from warpscout: $best_ep (${best_ping}ms)"
+		apply_endpoint "$pubkey" "$best_ep"
+		return $?
+	fi
+
+	# 1. Handshake age check
+	hs_age=$(get_handshake_age "$pubkey")
+	if [ "$hs_age" -lt 0 ] || [ "$hs_age" -gt "$HANDSHAKE_TIMEOUT" ]; then
+		log_warn "Tunnel $IFACE dead: handshake age=${hs_age}s (limit=${HANDSHAKE_TIMEOUT}s)"
+		is_dead=1
+	fi
+
+	# 2. HTTP check through AWG interface (catches silent DPI drop)
+	if [ "$is_dead" -eq 0 ]; then
+		if ! check_http_health; then
+			log_warn "Tunnel $IFACE dead: HTTP check ($HEALTH_URL) failed via $IFACE"
+			is_dead=1
+		fi
+	fi
+
+	# 2b. YouTube reachability check through AWG interface
+	if [ "$is_dead" -eq 0 ] && [ "$YOUTUBE_HEALTH_CHECK" -eq 1 ]; then
+		local yt_code
+		yt_code=$(check_youtube_health 4)
+		if [ $? -ne 0 ]; then
+			log_warn "Tunnel $IFACE degraded: YouTube check ($YOUTUBE_URL) failed (HTTP $yt_code) via $IFACE"
+			is_dead=1
+		fi
+	fi
+
+	# 3. Measure current tunnel RTT
+	if [ "$is_dead" -eq 0 ]; then
+		current_ping=$(measure_tunnel_ping_ms 1)
+		if [ "$current_ping" -lt 0 ]; then
+			log_warn "Tunnel $IFACE HTTP ok, but RTT measurement failed; treating as degraded"
+			is_dead=1
+		fi
+	fi
+
+	# 3b. Minimum download speed check (for multi-device YouTube streaming)
+	if [ "$is_dead" -eq 0 ] && [ "${MIN_SPEED_MBPS:-0}" -gt 0 ] 2>/dev/null; then
+		local speed_res speed_num
+		speed_res=$(measure_download_mbps)
+		speed_num="${speed_res% Mbps}"
+		if [ -z "$speed_num" ]; then
+			log_warn "Tunnel $IFACE speed test failed (min=${MIN_SPEED_MBPS} Mbps); treating as degraded"
+			is_dead=1
+		elif awk -v s="$speed_num" -v m="$MIN_SPEED_MBPS" 'BEGIN { exit !(s < m) }'; then
+			log_warn "Tunnel $IFACE too slow: download=${speed_res} < min=${MIN_SPEED_MBPS} Mbps; searching faster endpoint"
+			is_dead=1
+		fi
+	fi
+
+	if [ "$is_dead" -eq 1 ]; then
+		exclude_ep="$current_ep"
+		log_info "Searching replacement endpoint via warpscout (excluding '${exclude_ep:-none}')..."
+		best_res=$(find_best_endpoint "$exclude_ep")
+		if [ -z "$best_res" ]; then
+			log_err "warpscout found no working IPv4 endpoint"
+			return 1
+		fi
+		best_ep="${best_res%% *}"
+		best_ping="${best_res##* }"
+		log_info "Selected replacement endpoint: $best_ep (${best_ping}ms)"
+		apply_endpoint "$pubkey" "$best_ep"
+		return $?
+	fi
+
+	# Tunnel is alive — check if ping degraded beyond threshold
+	log_info "Tunnel $IFACE healthy: endpoint=${current_ep:-unknown}, handshake=${hs_age}s, ping=${current_ping}ms"
+	best_res=$(find_best_endpoint "")
+	if [ -z "$best_res" ]; then
+		log_warn "warpscout returned no candidates; keeping current endpoint $current_ep"
+		return 0
+	fi
+
+	best_ep="${best_res%% *}"
+	best_ping="${best_res##* }"
+	diff=$((current_ping - best_ping))
+
+	if [ "$best_ep" != "$current_ep" ] && [ "$diff" -gt "$PING_THRESHOLD_MS" ]; then
+		log_info "Ping degraded: current=${current_ping}ms vs best=${best_ping}ms ($best_ep), diff=${diff}ms > threshold=${PING_THRESHOLD_MS}ms. Switching..."
+		apply_endpoint "$pubkey" "$best_ep"
+		return $?
+	fi
+
+	log_info "Keeping current endpoint $current_ep (best candidate: $best_ep at ${best_ping}ms, diff=${diff}ms <= ${PING_THRESHOLD_MS}ms)"
+	return 0
+}
+
+cmd_status() {
+	local pubkey current_ep hs_age http_status="FAIL" current_ping peer_sec wan_dev
+
+	pubkey=$(get_peer_pubkey)
+	if [ -z "$pubkey" ]; then
+		printf 'Interface: %s (no peer found or interface down)\n' "$IFACE"
+		return 1
+	fi
+
+	current_ep=$(get_current_endpoint "$pubkey")
+	hs_age=$(get_handshake_age "$pubkey")
+	if check_http_health; then
+		http_status="OK (200/204/301)"
+	fi
+	local yt_code yt_status="FAIL" cached_speed="not tested yet"
+	yt_code=$(check_youtube_health 2)
+	if [ $? -eq 0 ]; then
+		yt_status="OK (${yt_code})"
+	else
+		yt_status="FAIL (${yt_code})"
+	fi
+	if [ -f "$SPEED_CACHE_FILE" ]; then
+		cached_speed=$(cat "$SPEED_CACHE_FILE" 2>/dev/null)
+		[ -z "$cached_speed" ] && cached_speed="not tested yet"
+	fi
+	current_ping=$(measure_tunnel_ping_ms 1)
+	peer_sec=$(resolve_peer_section "$pubkey")
+	if [ "$WAN_INTERFACE" = "none" ]; then
+		wan_dev="none (disabled)"
+	else
+		wan_dev=$(resolve_wan_device)
+		[ -z "$wan_dev" ] && wan_dev="auto-detect failed"
+	fi
+
+	printf 'Interface:       %s\n' "$IFACE"
+	printf 'Peer PublicKey:  %s\n' "$pubkey"
+	printf 'UCI Peer Sec:    %s\n' "${peer_sec:-not found}"
+	printf 'WAN Device:      %s\n' "$wan_dev"
+	printf 'Endpoint:        %s\n' "${current_ep:-none}"
+	if [ "$hs_age" -lt 0 ]; then
+		printf 'Handshake Age:   never\n'
+	else
+		printf 'Handshake Age:   %ss (limit %ss)\n' "$hs_age" "$HANDSHAKE_TIMEOUT"
+	fi
+	printf 'HTTP Check:      %s\n' "$http_status"
+	printf 'YouTube Check:   %s\n' "$yt_status"
+	printf 'Download Speed:  %s\n' "$cached_speed"
+	if [ "$current_ping" -ge 0 ]; then
+		printf 'Current Ping:    %sms\n' "$current_ping"
+	else
+		printf 'Current Ping:    N/A\n'
+	fi
+}
+
+cmd_daemon() {
+	log_info "Starting awg-warpscout-daemon (interface=$IFACE, interval=${CHECK_INTERVAL}s, threshold=${PING_THRESHOLD_MS}ms)"
+
+	while true; do
+		load_config
+		if [ "$ENABLED" -eq 1 ]; then
+			if acquire_lock; then
+				run_check_cycle 0
+				release_lock
+			else
+				log_warn "Skipping cycle: another check is already running"
+			fi
+		else
+			log_info "Daemon disabled in UCI config; sleeping"
+		fi
+		sleep "$CHECK_INTERVAL"
+	done
+}
+
+run_speedtest() {
+	local yt_code yt_res speed_res current_ep pubkey
+	pubkey=$(get_peer_pubkey)
+	current_ep=$(get_current_endpoint "$pubkey")
+
+	yt_code=$(check_youtube_health 4)
+	if [ $? -eq 0 ]; then
+		yt_res="OK ($yt_code)"
+	else
+		yt_res="FAIL ($yt_code)"
+	fi
+
+	speed_res=$(measure_download_mbps)
+	if [ -n "$speed_res" ]; then
+		log_info "Speed & YouTube test on ${IFACE} (${current_ep:-none}): YouTube=${yt_res}, Download=${speed_res}"
+	else
+		log_warn "Speed & YouTube test on ${IFACE} (${current_ep:-none}): YouTube=${yt_res}, Download=FAIL"
+	fi
+}
+
+usage() {
+	printf 'Usage: %s {status|check|check-bg|force-switch|force-switch-bg|speedtest|speedtest-bg|is-busy|daemon}\n' "$0"
+}
+
+is_lock_active() {
+	if [ -d "$LOCK_DIR" ] && [ -f "${LOCK_DIR}/pid" ]; then
+		local pid
+		pid=$(cat "${LOCK_DIR}/pid" 2>/dev/null)
+		if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+			return 0
+		fi
+	fi
+	return 1
+}
+
+load_config
+
+case "${1:-daemon}" in
+	status)
+		cmd_status
+		;;
+	check)
+		if ! acquire_lock; then
+			printf 'Another awg-warpscout-daemon operation is in progress.\n' >&2
+			exit 1
+		fi
+		trap 'release_lock' EXIT INT TERM
+		run_check_cycle 0
+		tail -n 10 "$LOG_FILE" 2>/dev/null
+		;;
+	check-bg)
+		if is_lock_active; then
+			printf 'Another awg-warpscout-daemon operation is in progress.\n' >&2
+			exit 1
+		fi
+		if command -v start-stop-daemon >/dev/null 2>&1; then
+			start-stop-daemon -S -b -x "$0" -- check </dev/null >/dev/null 2>&1
+		else
+			( "$0" check </dev/null >/dev/null 2>&1 & )
+		fi
+		printf 'Started background check.\n'
+		;;
+	force-switch)
+		if ! acquire_lock; then
+			printf 'Another awg-warpscout-daemon operation is in progress.\n' >&2
+			exit 1
+		fi
+		trap 'release_lock' EXIT INT TERM
+		run_check_cycle 1
+		tail -n 10 "$LOG_FILE" 2>/dev/null
+		;;
+	force-switch-bg)
+		if is_lock_active; then
+			printf 'Another awg-warpscout-daemon operation is in progress.\n' >&2
+			exit 1
+		fi
+		if command -v start-stop-daemon >/dev/null 2>&1; then
+			start-stop-daemon -S -b -x "$0" -- force-switch </dev/null >/dev/null 2>&1
+		else
+			( "$0" force-switch </dev/null >/dev/null 2>&1 & )
+		fi
+		printf 'Started background force-switch.\n'
+		;;
+	speedtest)
+		if ! acquire_lock; then
+			printf 'Another awg-warpscout-daemon operation is in progress.\n' >&2
+			exit 1
+		fi
+		trap 'release_lock' EXIT INT TERM
+		run_speedtest
+		tail -n 5 "$LOG_FILE" 2>/dev/null
+		;;
+	speedtest-bg)
+		if is_lock_active; then
+			printf 'Another awg-warpscout-daemon operation is in progress.\n' >&2
+			exit 1
+		fi
+		if command -v start-stop-daemon >/dev/null 2>&1; then
+			start-stop-daemon -S -b -x "$0" -- speedtest </dev/null >/dev/null 2>&1
+		else
+			( "$0" speedtest </dev/null >/dev/null 2>&1 & )
+		fi
+		printf 'Started background speedtest.\n'
+		;;
+	is-busy)
+		if is_lock_active; then
+			exit 0
+		fi
+		exit 1
+		;;
+	daemon)
+		cmd_daemon
+		;;
+	*)
+		usage
+		exit 1
+		;;
+esac

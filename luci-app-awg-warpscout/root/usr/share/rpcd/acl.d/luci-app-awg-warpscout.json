@@ -1,0 +1,27 @@
+{
+	"luci-app-awg-warpscout": {
+		"description": "Grant access to AWG WARP Scout daemon, logs, and UCI configuration",
+		"read": {
+			"uci": [ "awg-warpscout", "network" ],
+			"ubus": {
+				"service": [ "list" ],
+				"file": [ "read", "exec" ]
+			},
+			"file": {
+				"/tmp/awg-warpscout.log": [ "read" ],
+				"/usr/bin/awg-warpscout-daemon": [ "exec" ]
+			}
+		},
+		"write": {
+			"uci": [ "awg-warpscout" ],
+			"ubus": {
+				"file": [ "write", "exec" ]
+			},
+			"file": {
+				"/tmp/awg-warpscout.log": [ "write" ],
+				"/usr/bin/awg-warpscout-daemon": [ "exec" ],
+				"/etc/init.d/awg-warpscout": [ "exec" ]
+			}
+		}
+	}
+}
