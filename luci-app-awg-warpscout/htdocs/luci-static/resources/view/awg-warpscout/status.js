@@ -74,8 +74,6 @@ return view.extend({
 		}
 
 		var map = {
-			'awg-daemon-ver': info['Daemon Version'] || '-',
-			'awg-ws-ver': info['warpscout Ver'] || '-',
 			'awg-iface': info['Interface'] || '-',
 			'awg-endpoint': info['Endpoint'] || '-',
 			'awg-handshake': info['Handshake Age'] || '-',
@@ -84,6 +82,12 @@ return view.extend({
 			'awg-wan': info['WAN Device'] || '-',
 			'awg-uci-sec': info['UCI Peer Sec'] || '-'
 		};
+
+		if (!this._updatesChecked) {
+			map['awg-daemon-ver'] = info['Daemon Version'] || '-';
+			map['awg-ws-ver'] = info['warpscout Ver'] || '-';
+			map['awg-awg-ver'] = info['AmneziaWG Ver'] || '-';
+		}
 
 		Object.keys(map).forEach(function(id) {
 			var el = document.getElementById(id);
@@ -203,13 +207,47 @@ return view.extend({
 		});
 	},
 
+	runCheckUpdates: function(btn) {
+		var self = this;
+		btn.disabled = true;
+		var origText = btn.textContent;
+		btn.textContent = _('Checking...');
+
+		return fs.exec('/usr/bin/awg-warpscout-daemon', ['check-updates']).then(function(res) {
+			var info = parseStatusOutput(res && res.stdout);
+			self._updatesChecked = true;
+			var dEl = document.getElementById('awg-daemon-ver');
+			var wEl = document.getElementById('awg-ws-ver');
+			var aEl = document.getElementById('awg-awg-ver');
+			if (dEl && info['Daemon Version']) dEl.textContent = info['Daemon Version'];
+			if (wEl && info['warpscout Version']) wEl.textContent = info['warpscout Version'];
+			if (aEl && info['AmneziaWG Version']) aEl.textContent = info['AmneziaWG Version'];
+			ui.addNotification(null, E('p', _('Version check completed.')), 'info');
+		}).catch(function(err) {
+			ui.addNotification(null, E('p', _('Update check failed: %s').format(err.message)), 'danger');
+		}).finally(function() {
+			btn.disabled = false;
+			btn.textContent = origText;
+		});
+	},
+
 	render: function(data) {
 		var self = this;
 
+		var btnCheckUpdates = E('button', {
+			'class': 'cbi-button cbi-button-action',
+			'style': 'margin-left:12px;',
+			'click': function(ev) { self.runCheckUpdates(ev.target); }
+		}, _('Check Updates'));
+
 		var rows = [
 			[_('Daemon Status'), E('span', { 'id': 'awg-svc-state' })],
-			[_('Daemon Version'), E('span', { 'id': 'awg-daemon-ver', 'style': 'font-family:monospace' })],
+			[_('Daemon Version'), E('span', {}, [
+				E('span', { 'id': 'awg-daemon-ver', 'style': 'font-family:monospace' }),
+				btnCheckUpdates
+			])],
 			[_('warpscout Version'), E('span', { 'id': 'awg-ws-ver', 'style': 'font-family:monospace' })],
+			[_('AmneziaWG Version'), E('span', { 'id': 'awg-awg-ver', 'style': 'font-family:monospace' })],
 			[_('AWG Interface'), E('span', { 'id': 'awg-iface', 'style': 'font-family:monospace' })],
 			[_('Current Endpoint'), E('span', { 'id': 'awg-endpoint', 'style': 'font-family:monospace;font-weight:bold' })],
 			[_('Handshake Age'), E('span', { 'id': 'awg-handshake' })],

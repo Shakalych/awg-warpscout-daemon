@@ -657,9 +657,85 @@ get_warpscout_version() {
 	printf '%s\n' "${ver:-unknown}"
 }
 
-cmd_status() {
-	local pubkey current_ep hs_age http_status="FAIL" current_ping peer_sec wan_dev ws_ver
+get_latest_github_tag() {
+	local repo="$1"
+	local eff_url latest=""
+	eff_url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' --connect-timeout 3 --max-time 6 "https://github.com/${repo}/releases/latest" 2>/dev/null)
+	case "$eff_url" in
+		*/tag/*)
+			latest="${eff_url##*/tag/}"
+			latest="${latest#v}"
+			printf '%s\n' "$latest"
+			return 0
+			;;
+	esac
+	return 1
+}
+
+get_latest_daemon_version() {
+	local remote_ver
+	remote_ver=$(curl -fsSL --connect-timeout 3 --max-time 6 "https://raw.githubusercontent.com/Shakalych/awg-warpscout-daemon/main/usr/bin/awg-warpscout-daemon" 2>/dev/null | sed -n 's/^APP_VERSION="\([^"]*\)"/\1/p' | head -n 1)
+	[ -n "$remote_ver" ] && printf '%s\n' "$remote_ver"
+}
+
+get_awg_version() {
+	local ver=""
+	if command -v apk >/dev/null 2>&1; then
+		ver=$(apk list -I amneziawg-tools 2>/dev/null | awk '{print $1; exit}' | sed 's/^amneziawg-tools-//')
+	elif command -v opkg >/dev/null 2>&1; then
+		ver=$(opkg list-installed amneziawg-tools 2>/dev/null | awk '{print $3; exit}')
+	fi
+	if [ -z "$ver" ] && command -v awg >/dev/null 2>&1; then
+		ver=$(awg --version 2>/dev/null | head -n 1)
+	fi
+	printf '%s\n' "${ver:-unknown}"
+}
+
+cmd_check_updates() {
+	local ws_ver ws_latest ws_num awg_ver awg_avail="" daemon_latest daemon_status ws_status awg_status
+
+	daemon_latest=$(get_latest_daemon_version 2>/dev/null || true)
+	if [ -z "$daemon_latest" ]; then
+		daemon_status="${APP_VERSION} (check failed)"
+	elif [ "$APP_VERSION" = "$daemon_latest" ]; then
+		daemon_status="${APP_VERSION} (latest)"
+	else
+		daemon_status="${APP_VERSION} (update: ${daemon_latest})"
+	fi
+
 	ws_ver=$(get_warpscout_version)
+	ws_latest=$(get_latest_github_tag "vernette/warpscout" 2>/dev/null || true)
+	ws_num="${ws_ver#v}"
+	ws_num="${ws_num##* }"
+	if [ -z "$ws_latest" ]; then
+		ws_status="${ws_ver} (check failed)"
+	elif [ "$ws_num" = "$ws_latest" ]; then
+		ws_status="${ws_ver} (latest)"
+	else
+		ws_status="${ws_ver} (update: ${ws_latest})"
+	fi
+
+	awg_ver=$(get_awg_version)
+	if command -v apk >/dev/null 2>&1; then
+		awg_avail=$(apk list -u amneziawg-tools 2>/dev/null | awk '{print $1; exit}' | sed 's/^amneziawg-tools-//')
+	elif command -v opkg >/dev/null 2>&1; then
+		awg_avail=$(opkg list-upgradable 2>/dev/null | awk '$1 == "amneziawg-tools" {print $5; exit}')
+	fi
+	if [ -n "$awg_avail" ] && [ "$awg_avail" != "$awg_ver" ]; then
+		awg_status="${awg_ver} (update: ${awg_avail})"
+	else
+		awg_status="${awg_ver} (latest)"
+	fi
+
+	printf 'Daemon Version:    %s\n' "$daemon_status"
+	printf 'warpscout Version: %s\n' "$ws_status"
+	printf 'AmneziaWG Version: %s\n' "$awg_status"
+}
+
+cmd_status() {
+	local pubkey current_ep hs_age http_status="FAIL" current_ping peer_sec wan_dev ws_ver awg_ver
+	ws_ver=$(get_warpscout_version)
+	awg_ver=$(get_awg_version)
 
 	pubkey=$(get_peer_pubkey)
 	if [ -z "$pubkey" ]; then
@@ -694,6 +770,7 @@ cmd_status() {
 
 	printf 'Daemon Version:  %s\n' "$APP_VERSION"
 	printf 'warpscout Ver:   %s\n' "$ws_ver"
+	printf 'AmneziaWG Ver:   %s\n' "$awg_ver"
 	printf 'Interface:       %s\n' "$IFACE"
 	printf 'Peer PublicKey:  %s\n' "$pubkey"
 	printf 'UCI Peer Sec:    %s\n' "${peer_sec:-not found}"
@@ -754,7 +831,7 @@ run_speedtest() {
 }
 
 usage() {
-	printf 'Usage: %s {status|check|check-bg|force-switch|force-switch-bg|speedtest|speedtest-bg|is-busy|version|daemon}\n' "$0"
+	printf 'Usage: %s {status|check|check-bg|force-switch|force-switch-bg|speedtest|speedtest-bg|check-updates|is-busy|version|daemon}\n' "$0"
 }
 
 is_lock_active() {
@@ -842,6 +919,9 @@ case "${1:-daemon}" in
 			exit 0
 		fi
 		exit 1
+		;;
+	check-updates)
+		cmd_check_updates
 		;;
 	version|--version|-v)
 		printf 'awg-warpscout-daemon %s (warpscout: %s)\n' "$APP_VERSION" "$(get_warpscout_version)"

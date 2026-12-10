@@ -120,4 +120,5 @@ wget -qO- https://raw.githubusercontent.com/Shakalych/awg-warpscout-daemon/main/
 ## Благодарности
 
 - **[vernette](https://github.com/vernette)** — автор [`vernette/warpscout`](https://github.com/vernette/warpscout), на базе которого работает сканирование и подбор эндпоинтов Cloudflare WARP.
+- **[Slava-Shchipunov](https://github.com/Slava-Shchipunov)** — автор [`Slava-Shchipunov/awg-openwrt`](https://github.com/Slava-Shchipunov/awg-openwrt), по установщику которого ставился AmneziaWG на OpenWrt (`amneziawg-install.sh`).
 - Дисклеймер: проект представляет собой **жуткое вайбхрючево** 😄 — написан и отлажен в паре с ИИ, зато проверен в бою на реальном роутере с OpenWrt 25.12.6.
