@@ -417,8 +417,21 @@ find_best_endpoint() {
 		fi
 	fi
 
+	# Auto-register WARP account if -a /path/to/account.json is specified and missing
+	case "$WARPSCOUT_ARGS" in
+		*"-a "*)
+			local acct_path
+			acct_path=$(printf '%s\n' "$WARPSCOUT_ARGS" | awk '{for(i=1;i<NF;i++) if($i=="-a"){print $(i+1); exit}}')
+			if [ -n "$acct_path" ] && [ ! -f "$acct_path" ]; then
+				log_info "WARP account '$acct_path' not found; running warpscout register..."
+				warpscout register -a "$acct_path" >/dev/null 2>&1 || warpscout register >/dev/null 2>&1 || true
+			fi
+			;;
+	esac
+
 	# shellcheck disable=SC2086
 	warpscout scan -p awg -no-report $extra_iface_args $WARPSCOUT_ARGS > "$tmp_out" 2>&1
+	local ws_rc=$?
 
 	esc=$(printf '\033')
 	result=$(sed "s/${esc}\[[0-9;]*[a-zA-Z]//g" "$tmp_out" | awk -v exclude_ep="$exclude_ep" -v exclude_colos="$EXCLUDE_COLOS" '
@@ -483,12 +496,15 @@ find_best_endpoint() {
 		}
 	')
 
-	rm -f "$tmp_out"
-
 	if [ -z "$result" ]; then
+		local ws_err
+		ws_err=$(sed "s/${esc}\[[0-9;]*[a-zA-Z]//g" "$tmp_out" 2>/dev/null | awk 'NF {print}' | tail -n 3 | tr '\n' ' ')
+		log_warn "warpscout exited rc=${ws_rc} with no candidates${ws_err:+: $ws_err}"
+		rm -f "$tmp_out"
 		return 1
 	fi
 
+	rm -f "$tmp_out"
 	echo "$result"
 	return 0
 }

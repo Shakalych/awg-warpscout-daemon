@@ -135,7 +135,13 @@ if [ -d "${SCRIPT_DIR}/luci-app-awg-warpscout" ]; then
 	fi
 fi
 
-# 6. Enable and start service
+# 6. Auto-register warpscout account if missing
+if [ ! -f /root/warpscout-account.json ]; then
+	printf 'Registering WARP account at /root/warpscout-account.json...\n'
+	warpscout register -a /root/warpscout-account.json >/dev/null 2>&1 || warpscout register >/dev/null 2>&1 || true
+fi
+
+# 7. Enable and start service
 /etc/init.d/awg-warpscout enable
 /etc/init.d/awg-warpscout stop >/dev/null 2>&1 || true
 /etc/init.d/awg-warpscout start
@@ -144,6 +150,6 @@ printf '\nInstallation complete!\n'
 printf '  CLI status: awg-warpscout-daemon status\n'
 printf '  LuCI UI:    Services -> AWG WARP Scout\n'
 if [ ! -f /root/warpscout-account.json ]; then
-	printf '  Note: /root/warpscout-account.json not found yet.\n'
-	printf '        Run a quick scan once (warpscout scan -p awg -a /root/warpscout-account.json) or update warpscout_args in LuCI.\n'
+	printf '  Note: /root/warpscout-account.json could not be auto-registered.\n'
+	printf '        Run "warpscout register -a /root/warpscout-account.json" manually.\n'
 fi
